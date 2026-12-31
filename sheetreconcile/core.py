@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 from collections import defaultdict
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation, MAX_EMAX, MIN_EMIN, ROUND_CEILING
 from pathlib import Path
 from typing import Iterable
 
@@ -115,6 +115,24 @@ def _decimal(value: str) -> Decimal:
     return result
 
 
+def _within_tolerance(left: Decimal, right: Decimal, tolerance: Decimal) -> bool:
+    if tolerance.is_zero():
+        return left == right
+
+    # Compute a non-negative distance rounded toward +infinity, with enough
+    # precision to represent the tolerance itself exactly. An exact distance
+    # <= a representable tolerance remains <= it after upward rounding; a
+    # larger distance cannot round down to the tolerance. This avoids false
+    # matches when the caller's decimal context has limited precision, without
+    # allocating a coefficient spanning arbitrarily distant exponents.
+    context = Context(
+        prec=max(28, len(tolerance.as_tuple().digits)),
+        rounding=ROUND_CEILING, Emin=MIN_EMIN, Emax=MAX_EMAX,
+        traps=[InvalidOperation],
+    )
+    return context.subtract(max(left, right), min(left, right)) <= tolerance
+
+
 def compare(
     left: Table, right: Table, *, keys: tuple[str, ...],
     columns: tuple[str, ...] | None = None,
@@ -125,6 +143,8 @@ def compare(
         raise ReconcileError("Specify at least one unique key column")
     if not tolerance.is_finite() or tolerance < 0:
         raise ReconcileError("Tolerance must be a finite non-negative number")
+    if tolerance and tolerance.adjusted() < MIN_EMIN:
+        raise ReconcileError("Tolerance is too small for safe decimal comparison")
     for side, table in (("left", left), ("right", right)):
         missing = [key for key in keys if key not in table.headers]
         if missing:
@@ -173,14 +193,12 @@ def compare(
             x, y = a[0].values[col], b[0].values[col]
             if col in numeric:
                 try:
-                    equal = (x.strip() == "" and y.strip() == "") or (
-                        bool(x.strip()) and bool(y.strip()) and abs(_decimal(x) - _decimal(y)) <= tolerance
-                    )
-                    # A nonblank invalid number must not be silently accepted.
-                    if x.strip():
-                        _decimal(x)
-                    if y.strip():
-                        _decimal(y)
+                    # Validate each nonblank value, even when its peer is blank.
+                    left_number = _decimal(x) if x.strip() else None
+                    right_number = _decimal(y) if y.strip() else None
+                    equal = left_number is None and right_number is None
+                    if left_number is not None and right_number is not None:
+                        equal = _within_tolerance(left_number, right_number, tolerance)
                 except ReconcileError as exc:
                     raise ReconcileError(f"{col!r}, left row {a[0].number}, right row {b[0].number}: {exc}") from None
             else:
