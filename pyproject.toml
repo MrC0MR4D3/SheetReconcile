@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sheetreconcile"
+version = "0.1.0"
+description = "Read-only CSV and Excel reconciliation with explicit duplicate and missing-key reporting"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["csv", "xlsx", "excel", "reconciliation", "data-quality"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Topic :: Office/Business",
+]
+[project.optional-dependencies]
+excel = ["openpyxl>=3.1,<4"]
+[project.scripts]
+sheetreconcile = "sheetreconcile.__main__:main"
+[tool.setuptools.packages.find]
+include = ["sheetreconcile*"]
