@@ -4,7 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 from sheetreconcile.core import ReconcileError, compare, has_differences, read_table
@@ -64,6 +64,50 @@ class ReconcileTests(unittest.TestCase):
         a, b = self.tables([["id", "qty"], ["1", "1.10"]], [["id", "qty"], ["1", "1.11"]])
         self.assertFalse(has_differences(compare(a, b, keys=("id",), numeric=("qty",), tolerance=Decimal(".01"))))
         self.assertTrue(has_differences(compare(a, b, keys=("id",), numeric=("qty",), tolerance=Decimal(".001"))))
+
+    def test_tolerance_does_not_round_down_to_a_false_match(self):
+        a, b = self.tables([["id", "qty"], ["1", "0"]],
+                           [["id", "qty"], ["1", "1.00000000000000000000000000001"]])
+        for left, right in ((a, b), (b, a)):
+            with localcontext() as context:
+                context.prec = 2
+                report = compare(left, right, keys=("id",), numeric=("qty",),
+                                 tolerance=Decimal("1"))
+            self.assertEqual(report["summary"]["changed"], 1)
+
+    def test_high_precision_tolerance_boundary(self):
+        a, b = self.tables([["id", "qty"], ["1", "-1.00000000000000000000000000001"]],
+                           [["id", "qty"], ["1", "0"]])
+        for tolerance, matched in (
+            ("1.00000000000000000000000000001", True),
+            ("1.00000000000000000000000000000", False),
+            ("1.00000000000000000000000000002", True),
+        ):
+            with localcontext() as context:
+                context.prec = 2
+                report = compare(a, b, keys=("id",), numeric=("qty",),
+                                 tolerance=Decimal(tolerance))
+            self.assertEqual(not has_differences(report), matched)
+
+    def test_large_numeric_exponent_does_not_overflow_default_context(self):
+        a, b = self.tables([["id", "qty"], ["1", "1E+1000000"]],
+                           [["id", "qty"], ["1", "0"]])
+        self.assertTrue(has_differences(compare(
+            a, b, keys=("id",), numeric=("qty",), tolerance=Decimal("1")
+        )))
+        self.assertFalse(has_differences(compare(
+            a, b, keys=("id",), numeric=("qty",), tolerance=Decimal("1E+1000000")
+        )))
+
+    def test_cli_high_precision_difference_exit_code(self):
+        a = self.write("a.csv", [["id", "qty"], ["1", "0"]])
+        b = self.write("b.csv", [["id", "qty"], ["1", "1.00000000000000000000000000001"]])
+        result = subprocess.run(
+            [sys.executable, "-m", "sheetreconcile", str(a), str(b), "--key",
+             "id", "--numeric", "qty", "--tolerance", "1"], capture_output=True
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["summary"]["changed"], 1)
 
     def test_invalid_numeric(self):
         for value in ("NaN", "Infinity", "oops"):
